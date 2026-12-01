@@ -126,6 +126,31 @@ function stationName(value) {
   return clean(value).replace(/[（(]地铁站[)）]$|地铁站$/, '').trim()
 }
 
+// 深圳地铁 2026-04-26 导向调整，WorkBuddy 2026-12-02 返修复核。
+const outsideTransferSource = 'https://www.sznews.com/news/content/2026-04/28/content_32031368.htm'
+const outsideTransfers = {
+  红岭南: {lines: ['9号线', '11号线'], advice: '两线需出站，经地面前往另一座车站，重新进站计费。'},
+  福田口岸: {lines: ['4号线', '10号线'], advice: '两线需出站，经地面前往另一座车站，重新进站计费。也可在福民站站内换乘。'},
+  湖贝: {lines: ['2号线/8号线', '5号线'], advice: '两线需出闸后走地下通道，重新进站计费。也可在黄贝岭站站内换乘。'},
+}
+
+function transferLine(line) {
+  return line === '2号线' || line === '8号线' ? '2号线/8号线' : line
+}
+
+function outOfStationTransfer(station, from, to) {
+  const transfer = outsideTransfers[station]
+  if (!transfer) return null
+  from = transferLine(from)
+  to = transferLine(to)
+  return from !== to && transfer.lines.includes(from) && transfer.lines.includes(to) ? transfer : null
+}
+
+function transferBetween(arriving, departing) {
+  const station = stationName(departing.from)
+  return stationName(arriving.to) === station ? outOfStationTransfer(station, arriving.line, departing.line) : null
+}
+
 function routeByNetwork(origin, destination) {
   // Each graph node is a station on one line. Changing lines has a fixed cost.
   const transferCost = 4
@@ -151,6 +176,7 @@ function routeByNetwork(origin, destination) {
     const neighbors = [along[node.index - 1], along[node.index + 1], ...byStation.get(node.name)]
     for (const next of neighbors) {
       if (!next || settled.has(next)) continue
+      if (node.name === next.name && outOfStationTransfer(node.name, node.line.name, next.line.name)) continue
       const distance = cost + (node.line === next.line ? 1 : transferCost)
       if (distance >= (open.get(next) ?? Infinity)) continue
       open.set(next, distance)
@@ -365,7 +391,9 @@ function showChoices(routes, includeAmap = false) {
     const estimate = route.seconds > 0 ? ' · 高德约 ' + Math.ceil(route.seconds / 60) + ' 分钟' : ' · ' + stops + ' 站'
     const transfers = route.legs.slice(1).map((leg) => leg.from)
     const connection = transfers.length ? '换乘 ' + transfers.length + ' 次（' + transfers.join('、') + '）' : '直达'
-    choice.append(element('small', route.start + ' → ' + route.end + ' · ' + connection + estimate))
+    const outside = route.legs.slice(1).some((leg, index) => transferBetween(route.legs[index], leg))
+    choice.append(element('small', route.start + ' → ' + route.end + ' · ' + connection + estimate +
+      (outside ? ' · 含出站换乘' : '')))
     panel.append(choice)
   }
   if (includeAmap) {
@@ -635,81 +663,498 @@ function addDetails(panel, label, lines) {
 const stationData = JSON.parse($('station-data').content.textContent)
 const rideStorageKey = 'metro-active-trip-v1'
 
+// 2026-12-01 WorkBuddy 换乘站全台账、换乘补充证据，经逐项复核。
 const transferLayouts = {
   岗厦北: {
     floors: {'10号线': 'B3', '11号线': 'B2', '14号线': 'B2'},
-    levels: [['B2', '11、14号线 · 两座岛式站台'], ['B3', '10号线 · 与上层站台垂直布置']],
-    shared: ['11号线', '14号线'],
+    levels: [['B2', '南侧：11号线往红岭南、14号线往沙田；北侧：11号线往碧头、14号线下客侧'],
+      ['B2', '10号线换乘转换层'], ['B3', '10号线：东侧往双拥街，西侧往福田口岸']],
+    paths: [
+      [['10号线'], ['11号线', '14号线'], '从 B3 走站台换乘节点，经 B2 转换层前往目标站台。'],
+      [['11号线', '14号线'], ['10号线'], '从 B2 按 10 号线目标方向选换乘节点，下到 B3 的对应站台。'],
+      [['11号线'], ['14号线'], '往沙田的站台与 11 号线往红岭南同侧；请按站内导向确认。'],
+      [['14号线'], ['11号线'], '下车后先确认所在站台及对面的 11 号线方向，按现场导向换乘。'],
+      [['2号线/8号线'], ['10号线', '11号线', '14号线'], '上到 2/8 号线站厅，经站厅换乘通道前往目标线路。'],
+      [['10号线', '11号线', '14号线'], ['2号线/8号线'], '经站厅换乘通道前往 2/8 号线。'],
+    ],
     sources: ['https://jtys.sz.gov.cn/gkmlpt/content/11/11715/post_11715990.html',
-      'https://www.lg.gov.cn/xxgk/xwzx/zwdt/content/post_10184308.html'],
+      'https://sztrans.huijiwiki.com/wiki/岗厦北站'],
   },
   黄木岗: {
-    floors: {'7号线': 'B2 或 B3', '14号线': 'B2 或 B3'},
-    levels: [['B1', '站厅'], ['B2 / B3', '7、14号线 · 站台分两层']],
-    shared: ['7号线', '14号线'],
-    sources: ['https://www.sz.gov.cn/cn/xxgk/zfxxgj/zwdt/content/mpost_8595904.html'],
+    levels: [['B2', '7号线往太安、14号线往沙田'], ['B3', '7号线往深大丽湖、14号线往岗厦北']],
+    platformGroups: [
+      ['B2', {'7号线': '太安', '14号线': '沙田'}],
+      ['B3', {'7号线': '深大丽湖', '14号线': '岗厦北'}],
+    ],
+    crossPlatform: '换到另一层的目标站台，可按导向找站台层之间的电梯。',
+    sources: ['https://zh.wikipedia.org/wiki/黄木岗站#楼层',
+      'https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line7/'],
   },
   大运: {
-    floors: {'14号线': 'B3', '16号线': 'B3'},
-    levels: [['通道', '3号线与14、16号线之间走付费区通道'], ['B3', '14、16号线 · 两座岛式站台']],
-    shared: ['14号线', '16号线'],
-    sources: ['https://www.szmc.net/SMARTC/upload/file/20200420/1587345784379032473.pdf'],
+    floors: {'3号线': '地上三层', '14号线': 'B3', '16号线': 'B3'},
+    levels: [['地上三层', '3号线站台'], ['地上二层', '3号线站厅，西侧连接换乘通道'],
+      ['B2', '14、16号线站厅'], ['B3', '14、16号线站台 · 两座岛式站台']],
+    platformGroups: [
+      ['B3', {'14号线': '岗厦北', '16号线': '园山西坑'}],
+      ['B3', {'14号线': '沙田', '16号线': '田心'}],
+    ],
+    crossPlatform: '前往另一座 B3 岛式站台，按目标方向的换乘标识走。',
+    paths: [
+      [['3号线'], ['14号线', '16号线'], '下到地上二层站厅，经西侧换乘通道前往 14、16 号线。'],
+      [['14号线', '16号线'], ['3号线'], '上到 B2 站厅，经西侧换乘通道前往 3 号线。'],
+    ],
+    sources: ['https://www.szmc.net/SMARTC/upload/file/20200420/1587345784379032473.pdf#page=52',
+      'https://zh.wikipedia.org/wiki/大運站#楼层'],
   },
   八卦岭: {
-    floors: {'6号线': 'B3'},
-    levels: [['北侧', '7号线车站 · 沿换乘标识走通道'], ['B3', '6号线岛式站台 · 两侧是6号线的两个方向']],
-    reverse: '6号线',
-    sources: ['https://www.szmc.net/szmc_m/shentiejianshe/ditiejianshe/line6erqi/zhandianjieshao4/'],
+    floors: {'7号线': 'B2', '6号线': 'B3'},
+    levels: [['B1', '两线站厅及付费区换乘通道'], ['B2', '7号线站台'], ['B3', '6号线站台']],
+    paths: [
+      [['7号线'], ['6号线'], '上到 B1，走 7 号线站厅西端的换乘通道，到 6 号线站厅后下楼。'],
+      [['6号线'], ['7号线'], '上到 B1，走 6 号线站厅北侧的换乘通道，到 7 号线站厅后下楼。'],
+    ],
+    sources: ['https://www.szmc.net/szmc_m/shentiejianshe/ditiejianshe/line6erqi/zhandianjieshao4/',
+      'https://bkso.baidu.com/item/八卦岭站/22783832'],
   },
   会展中心: {
-    levels: [['B1', '1号线站厅'], ['4号线', '付费区按牛湖、福田口岸方向分别前往站台电梯']],
-    sources: ['https://www.szmc.net/szmc_m/home/xinweenzhongxin/gonggaoxinwen/201505/36126.html',
-      'https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line1/'],
+    floors: {'1号线': 'B2', '4号线': 'B3'},
+    levels: [['B1', '站厅'], ['B2', '1号线岛式站台'],
+      ['B3', '4号线侧式站台 · 3号台往牛湖、4号台往福田口岸'],
+      ['电梯', '往福田口岸的站台与站厅之间需在转换夹层换一次电梯']],
+    paths: [
+      [['1号线'], ['4号线'], '在 B2 按牛湖或福田口岸方向选对应的扶梯，下到 B3。'],
+      [['4号线'], ['1号线'], '从 4 号线站台北端的扶梯上到 B2，换乘 1 号线。'],
+    ],
+    sources: ['https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line1/',
+      'https://zh.wikipedia.org/wiki/会展中心站_(深圳市)'],
+  },
+  福田: {
+    floors: {'2号线/8号线': 'B2', '3号线': 'B3', '11号线': 'B2'},
+    levels: [['B1', '站厅'], ['B2', '2/8、11号线站台'], ['B3', '3号线侧式站台']],
+    paths: [
+      [['2号线/8号线'], ['3号线'], '按福保或坪地六联方向选扶梯，下到 B3 的对应站台。使用电梯时，按站厅的电梯导向换乘。'],
+    ],
+    sources: ['https://www.chinautc.com/upload/accessorychinautc/201712/20171228102124547909.pdf#page=5',
+      'https://www.szmc.net/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line3/',
+      'https://mt.sohu.com/20170908/n510442858.shtml'],
+  },
+  老街: {
+    levels: [['上层站台', '1号线往机场东、3号线往福保'], ['下层站台', '1号线往罗湖、3号线往坪地六联']],
+    platformGroups: [
+      ['上层站台', {'1号线': '机场东', '3号线': '福保'}],
+      ['下层站台', {'1号线': '罗湖', '3号线': '坪地六联'}],
+    ],
+    crossPlatform: '沿站台换乘标识走楼梯或扶梯，换到另一层站台。',
+    sources: ['https://zh.wikipedia.org/wiki/老街站_(深圳市)#站台与换乘',
+      'https://bkso.baidu.com/item/老街站/2117891'],
+  },
+  黄贝岭: {
+    floors: {'2号线/8号线': 'B2', '5号线': 'B2'},
+    levels: [['B1', '站厅'], ['B2', '北侧：2号线往赤湾、5号线往大剧院；南侧：8号线往溪涌、5号线往赤湾']],
+    platformGroups: [
+      ['B2', {'2号线/8号线': '赤湾', '5号线': '大剧院'}],
+      ['B2', {'2号线/8号线': '溪涌', '5号线': '赤湾'}],
+    ],
+    crossPlatform: '先上 B1 站厅，再下到 B2 的另一座站台。',
+    sources: ['https://zh.wikipedia.org/wiki/黄贝岭站', 'https://szmetro.fandom.com/zh/wiki/黄贝岭站'],
+  },
+  南油: {
+    floors: {'9号线': 'B2', '12号线': 'B2'},
+    levels: [['B1', '站厅'], ['B2', '9、12号线两座岛式站台']],
+    platformGroups: [
+      ['B2', {'9号线': '文锦', '12号线': '松岗'}],
+      ['B2', {'9号线': '前湾', '12号线': '左炮台东'}],
+    ],
+    crossPlatform: '先上 B1 站厅，再下到 B2 的另一座站台。',
+    sources: ['https://zh.wikipedia.org/wiki/南油站', 'https://bkso.baidu.com/item/南油站/23391212'],
+  },
+  红树湾南: {
+    floors: {'9号线': 'B2', '11号线': 'B2'},
+    levels: [['B1', '站厅'], ['B2', '9、11号线两座岛式站台']],
+    platformGroups: [
+      ['B2', {'9号线': '前湾', '11号线': '碧头'}],
+      ['B2', {'9号线': '文锦', '11号线': '红岭南'}],
+    ],
+    crossPlatform: '先上 B1 站厅，再下到 B2 的另一座站台。',
+    sources: ['https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line11/',
+      'https://zh.wikipedia.org/wiki/紅樹灣南站'],
+  },
+  光明城: {
+    floors: {'6号线支线': 'B2', '13号线': 'B2'},
+    levels: [['B1', '站厅'], ['B2', '6号线支线、13号线两座岛式站台']],
+    platformGroups: [
+      ['B2', {'6号线支线': '光明城', '13号线': '深圳湾口岸'}],
+      ['B2', {'6号线支线': '深理工', '13号线': '李松蓢'}],
+    ],
+    crossPlatform: '按目标方向的标识前往 B2 的另一座站台。',
+    sources: ['https://www.szmc.net/public/cms/public/upload/infor/attach/2020-01-10/1578651417466.pdf#page=61',
+      'https://bkso.baidu.com/item/光明城站/50251992'],
+  },
+  前海湾: {
+    floors: {'1号线': 'B2', '5号线': 'B2', '11号线': 'B3'},
+    levels: [['B1', '站厅及公共换乘空间'], ['B2', '1、5号线站台'], ['B3', '11号线站台']],
+    advice: '经站厅换乘，按目标线路的标识前往。',
+    sources: ['https://bkso.baidu.com/item/前海湾站/3136738',
+      'https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line11/'],
+  },
+  大剧院: {
+    levels: [['站厅通道', '1号线与 2/8、5号线站厅之间可在付费区内换乘']],
+    advice: '沿付费区换乘通道前往目标线路。',
+    sources: ['https://zh.wikipedia.org/wiki/大剧院站_(深圳市)#車站結構'],
+  },
+  后海: {
+    levels: [['站厅', '2/8、11、13号线经站厅换乘']],
+    advice: '上到站厅，按目标线路走换乘通道。',
+    sources: ['https://zh.wikipedia.org/wiki/后海站', 'https://bkso.baidu.com/item/后海站/4470312'],
+  },
+  深圳北站: {
+    levels: [['高架', '4、6号线站台及共用站厅'], ['地下', '5号线站厅与站台']],
+    advice: '先到地铁站厅，按目标线路的换乘标识前往。',
+    sources: ['https://sztrans.huijiwiki.com/wiki/深圳北站',
+      'https://pnr.sz.gov.cn/attachment/1/1442/1442495/10537363.pdf#page=204'],
+  },
+  福民: {
+    floors: {'4号线': 'B2', '7号线': 'B3', '10号线': 'B2'},
+    levels: [['B1', '站厅及付费区换乘通道'], ['B2', '4、10号线站台'], ['B3', '7号线站台']],
+    advice: '上到 B1，经付费区换乘通道前往目标线路。',
+    sources: ['https://zh.wikipedia.org/wiki/福民站', 'https://bkso.baidu.com/item/福民站/2426426'],
+  },
+  布吉: {
+    levels: [['高架', '3号线站台'], ['地下', '5、14号线站台']],
+    advice: '沿站厅换乘标识前往目标线路。',
+    sources: ['https://wapbaike.baidu.com/item/布吉站/22399692', 'https://sztrans.fandom.com/wiki/布吉站'],
+  },
+  松岗: {
+    floors: {'6号线': 'B3', '11号线': 'B2', '12号线': 'B2'},
+    levels: [['B1', '站厅及12号线换乘通道'], ['B2', '11、12号线站台'], ['B3', '6号线站台']],
+    paths: [
+      [['6号线'], ['11号线'], '走站台间的换乘扶梯或电梯。'],
+      [['11号线'], ['6号线'], '走站台间的换乘扶梯或电梯。'],
+      [['12号线'], ['6号线', '11号线'], '上到站厅，经换乘通道前往目标线路。'],
+      [['6号线', '11号线'], ['12号线'], '上到站厅，经 12 号线换乘通道前往站台。'],
+    ],
+    sources: ['https://zh.wikipedia.org/wiki/松岗站#轉乘'],
+  },
+  坪山围: {
+    floors: {'14号线': 'B2', '16号线': 'B3'},
+    levels: [['B2', '14号线站台'], ['B3', '16号线站台']],
+    advice: '按站台上的换乘标识走两线之间的换乘节点。',
+    sources: ['https://www.sznews.com/news/content/2022-10/27/content_25422099_7.htm',
+      'https://zh.wikipedia.org/wiki/坪山围站'],
+  },
+  双龙: {
+    floors: {'3号线': '地上三层', '16号线': 'B2'},
+    levels: [['地上三层', '3号线站台'], ['地上二层', '换乘大厅及联络天桥'], ['B2', '16号线站台']],
+    advice: '经地上二层的换乘大厅和天桥前往目标线路。',
+    sources: ['https://www.lg.gov.cn/gkmlpt/content/6/6990/post_6990554.html?jump=false',
+      'https://bkso.baidu.com/item/双龙站/19403908'],
+  },
+  // WorkBuddy 第二轮与返修，2026-12-02。冲突楼层仅记录可确认的部分。
+  科学馆: {
+    floors: {'1号线': 'B2', '6号线': 'B3'},
+    advice: '上到站厅，走两线之间的付费区换乘通道。',
+    sources: ['https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line1/',
+      'https://szmetro.fandom.com/zh/wiki/科学馆站'],
+  },
+  岗厦: {
+    floors: {'1号线': 'B2'},
+    advice: '经两线站厅之间的付费区通道换乘。',
+    sources: ['https://cn.front-sci.com/index.php/ems/article/download/13805/13542#page=2'],
+  },
+  购物公园: {
+    floors: {'1号线': 'B2', '3号线': 'B3'},
+    advice: '上到站厅，走付费区内的换乘通道。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/%E8%B4%AD%E7%89%A9%E5%85%AC%E5%9B%AD%E7%AB%99'],
+  },
+  世界之窗: {
+    floors: {'1号线': 'B2', '2号线/8号线': 'B3'},
+    advice: '沿站台楼扶梯换乘；前往 2/8 号线时按目标方向选侧式站台。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/世界之窗站'],
+  },
+  深大: {
+    floors: {'1号线': 'B2'},
+    advice: '经两线站厅之间的付费区通道换乘。',
+    sources: ['https://sztranswiki.top/wiki/深大站'],
+  },
+  桃园: {
+    floors: {'1号线': 'B2', '12号线': 'B3'},
+    advice: '上到站厅，经付费区换乘。',
+    sources: ['https://www.fbrowser.org/wikipedia/zh-hant/桃园站_(深圳市)'],
+  },
+  宝安中心: {
+    floors: {'1号线': 'B2', '5号线': 'B3'},
+    advice: '走两线站台间的换乘楼扶梯；前往 5 号线时按目标方向选站台。',
+    sources: ['https://www.sz.gov.cn/attachment/0/98/98020/1419001.pdf#page=54',
+      'https://zh.wikipedia.org/wiki/宝安中心站'],
+  },
+  机场东: {
+    floors: {'1号线': '地上三层'},
+    advice: '经付费区换乘通道，在高架 1 号线与地下 12 号线之间换乘。',
+    sources: ['https://www.szmc.net/SMARTC/upload/file/20240722/1721636175462078033.pdf#page=26',
+      'https://zh.wikipedia.org/wiki/机场东站_(深圳市)'],
+  },
+  赤湾: {
+    advice: '上到站厅，沿换乘通道前往目标线路。',
+    sources: ['https://sztrans.fandom.com/wiki/赤湾站'],
+  },
+  海上世界: {
+    floors: {'2号线/8号线': 'B2', '12号线': 'B2'},
+    advice: '上到站厅，沿换乘通道前往目标线路。',
+    sources: ['https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line2/',
+      'https://www.szmc.net/public/cms/public/upload/infor/attach/2018-01-23/1516688670430.pdf#page=60'],
+  },
+  科苑: {
+    floors: {'2号线/8号线': 'B2', '13号线': 'B3'},
+    advice: '沿站台间的换乘节点前往目标线路。',
+    sources: ['https://zh.wikipedia.org/wiki/科苑站'],
+  },
+  安托山: {
+    advice: '走两线站台间的换乘楼梯；前往 7 号线时按目标方向选站台。',
+    sources: ['https://baike.baidu.com/item/安托山站/4288641'],
+  },
+  景田: {
+    floors: {'2号线/8号线': 'B2', '9号线': 'B3'},
+    advice: '走两线站台间的换乘节点。前往 2/8 号线时，往溪涌走南侧、往赤湾走北侧楼扶梯。',
+    sources: ['https://bkso.baidu.com/item/景田站/4458986'],
+  },
+  市民中心: {
+    floors: {'4号线': 'B3'},
+    advice: '上到站厅，沿付费区换乘通道前往目标线路。',
+    sources: ['https://sztrans.fandom.com/wiki/市民中心站'],
+  },
+  华强北: {
+    floors: {'2号线/8号线': 'B2', '7号线': 'B3'},
+    advice: '经两线站厅之间的付费区通道换乘。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/华强北站',
+      'https://baike.baidu.com/item/华强北站/4289051'],
+  },
+  石厦: {
+    floors: {'3号线': 'B2', '7号线': 'B3'},
+    paths: [
+      [['3号线'], ['7号线'], '从 3 号线站台南端的换乘节点下到 7 号线。'],
+      [['7号线'], ['3号线'], '从 7 号线站台中部的换乘节点上到 3 号线。'],
+    ],
+    sources: ['https://zwgl.csust.edu.cn/zwgl/article/pdf/201906034#page=2',
+      'https://zh.wikipedia.org/wiki/石厦站'],
+  },
+  少年宫: {
+    advice: '上到站厅，走付费区换乘通道。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/少年宫站'],
+  },
+  莲花村: {
+    floors: {'3号线': 'B2', '10号线': 'B3'},
+    advice: '经站台间的换乘节点前往目标线路；换 10 号线时按方向选站台。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/莲花村站'],
+  },
+  华新: {
+    floors: {'3号线': 'B2', '7号线': 'B3'},
+    advice: '走两线站台间的换乘节点，也可经站厅换乘。',
+    sources: ['https://sztrans.fandom.com/wiki/%E5%8D%8E%E6%96%B0%E7%AB%99'],
+  },
+  通新岭: {
+    floors: {'3号线': 'B2', '6号线': 'B3'},
+    advice: '上到站厅，经两线站厅之间的换乘通道前往目标站台。',
+    sources: ['https://zh.wikipedia.org/wiki/通新岭站',
+      'https://szmetro.fandom.com/zh/wiki/通新岭站'],
+  },
+  红岭: {
+    floors: {'3号线': 'B2', '9号线': 'B3'},
+    advice: '上到站厅，经两线站厅之间的付费区换乘通道前往目标线路。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/红岭站'],
+  },
+  田贝: {
+    floors: {'3号线': 'B2', '7号线': 'B3'},
+    advice: '经站台间的换乘节点前往目标线路。',
+    sources: ['https://wapbaike.baidu.com/view/6036738.htm'],
+  },
+  上梅林: {
+    floors: {'4号线': 'B2'},
+    paths: [
+      [['4号线'], ['9号线'], '从 4 号线站台南端进入换乘通道，前往 9 号线站厅。'],
+      [['9号线'], ['4号线'], '从 9 号线站厅走站内换乘通道，按导向前往 4 号线站台。'],
+    ],
+    sources: ['https://www.sz.gov.cn/hdjlpt/detail?pid=2591448',
+      'https://sztrans.fandom.com/wiki/上梅林站'],
+  },
+  红山: {
+    floors: {'4号线': '地上三层', '6号线': '地上三层'},
+    advice: '下到站厅，经付费区通道前往目标线路。',
+    sources: ['https://sztrans.fandom.com/wiki/红山站'],
+  },
+  前湾: {
+    floors: {'5号线': 'B3', '9号线': 'B2'},
+    advice: '沿两线站台间的换乘节点前往目标线路。',
+    sources: ['https://sztrans.fandom.com/wiki/前湾站',
+      'https://baike.baidu.com/item/深圳地铁前湾站/23784434'],
+  },
+  灵芝: {
+    floors: {'5号线': 'B2', '12号线': 'B3'},
+    advice: '走两线站台间的换乘节点；换 12 号线时按方向选站台。',
+    sources: ['https://baike.baidu.com/item/灵芝站/4897499'],
+  },
+  留仙洞: {
+    floors: {'5号线': 'B2'},
+    advice: '上到站厅，按目标线路的站内换乘标识走。',
+    sources: ['https://www.sznews.com/news/content/2026-07/29/content_32135730.htm',
+      'https://zh.wikipedia.org/wiki/留仙洞站'],
+  },
+  西丽: {
+    advice: '沿两线站台间的换乘节点前往目标线路。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/西丽站'],
+  },
+  五和: {
+    floors: {'5号线': 'B2', '10号线': 'B3'},
+    advice: '走站台间的换乘通道，也可经共用站厅换乘。',
+    sources: ['https://baike.baidu.com/item/%E4%BA%94%E5%92%8C%E7%AB%99/8502432'],
+  },
+  太安: {
+    floors: {'5号线': 'B2', '7号线': 'B3'},
+    advice: '沿站台间的换乘楼梯或扶梯前往目标线路。',
+    sources: ['https://sztranswiki.top/wiki/%E5%A4%AA%E5%AE%89%E7%AB%99'],
+  },
+  公明广场: {
+    floors: {'13号线': 'B3'},
+    advice: '经两线站厅之间的换乘通道前往目标线路。',
+    sources: ['https://static.nfnews.com/content/202606/27/c12570406.html'],
+  },
+  光明: {
+    floors: {'6号线': '地上三层', '6号线支线': '地上三层'},
+    advice: '下到站厅，经付费区前往另一条线的站台。',
+    sources: ['https://www.szmc.net/public/cms/public/upload/infor/attach/2018-02-24/1519442359039.pdf#page=22',
+      'https://zh.wikipedia.org/wiki/光明站_(深圳市)'],
+  },
+  凤凰城: {
+    floors: {'6号线': '地上三层', '13号线': 'B2'},
+    advice: '经两线站厅之间的付费区换乘通道前往目标线路。',
+    sources: ['https://sztranswiki.top/wiki/凤凰城站'],
+  },
+  上屋: {
+    floors: {'6号线': '地上三层', '13号线': 'B2'},
+    advice: '经两线站厅之间的付费区换乘通道前往目标线路。',
+    sources: ['https://szmetro.fandom.com/zh/wiki/上屋站'],
+  },
+  银湖: {
+    floors: {'6号线': 'B3', '9号线': 'B2'},
+    advice: '沿两线站台间的换乘节点前往目标线路。',
+    sources: ['https://baike.baidu.com/item/%E9%93%B6%E6%B9%96%E7%AB%99/16603815'],
+  },
+  华强南: {
+    floors: {'7号线': 'B2', '11号线': 'B3'},
+    advice: '经两线站厅之间的付费区换乘通道前往目标线路。',
+    sources: ['https://baike.baidu.com/item/华强南站'],
+  },
+  红岭北: {
+    floors: {'7号线': 'B3', '9号线': 'B2'},
+    advice: '走两线站台间的换乘节点；换 9 号线时先按方向选站台。',
+    sources: ['https://zh.wikipedia.org/wiki/红岭北站',
+      'https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line7/'],
+  },
+  粤海门: {
+    floors: {'9号线': 'B2', '13号线': 'B3'},
+    advice: '沿两线站台间的换乘节点前往目标线路。',
+    sources: ['https://sztranswiki.top/wiki/粤海门站'],
+  },
+  孖岭: {
+    floors: {'9号线': 'B2'},
+    advice: '上到本站线路的站厅，经付费区换乘通道前往另一线。',
+    sources: ['https://sztrans.fandom.com/wiki/%E5%AD%96%E5%B2%AD%E7%AB%99'],
+  },
+  福永: {
+    floors: {'11号线': 'B2', '12号线': 'B3'},
+    advice: '上到站厅，走两线之间的换乘通道。',
+    sources: ['https://baike.baidu.com/item/福永站/15455712'],
+  },
+  机场北: {
+    floors: {'11号线': 'B2', '20号线': 'B3'},
+    advice: '通过站厅的付费区换乘通道前往目标线路。',
+    sources: ['https://www.szmc.net/szmc_m/shentieyunying/yunyingzixun/wuzhangaichengchezhinan/line11/',
+      'https://zh.wikipedia.org/wiki/机场北站_(深圳市)'],
+  },
+  南山: {
+    advice: '沿站内换乘标识前往目标线路；换 12 号线时注意选择方向。',
+    sources: ['https://sztrans.fandom.com/wiki/南山站',
+      'https://baike.baidu.com/item/南山站/19847746'],
+  },
+  国展北: {
+    floors: {'12号线': 'B2', '20号线': 'B2'},
+    advice: '上到 B1 共用站厅，再下到目标线路站台。',
+    sources: ['https://zh.wikipedia.org/wiki/国展北站'],
+  },
+  国展: {
+    floors: {'12号线': 'B2', '20号线': 'B2'},
+    advice: '上到 B1 共用站厅，再下到目标线路站台。',
+    sources: ['https://zh.wikipedia.org/wiki/国展站_(深圳市)'],
   },
 }
 
+const cheGongMiaoTransfer = {
+  fromLine: '7号线',
+  toLine: '9号线',
+  floors: {'7号线': 'B3', '9号线': 'B3'},
+  levels: [['B2', '7、9号线 · 换乘转换层'], ['B3', '7、9号线 · 站台层']],
+  // WorkBuddy 三站换乘证据 evidence.md，2026-12-01 修订，车公庙 7/9 号线站台配对表。
+  pairs: [
+    ['太安', '文锦', '同台换乘，前往对面站台。'],
+    ['太安', '前湾', '从 B3 上到 B2 转换层，再下到 B3 的目标站台。'],
+    ['深大丽湖', '前湾', '同台换乘，前往对面站台。'],
+    ['深大丽湖', '文锦', '从 B3 上到 B2 转换层，再下到 B3 的目标站台。'],
+  ],
+  sources: ['https://sztrans.fandom.com/wiki/%E8%BD%A6%E5%85%AC%E5%BA%99%E7%AB%99',
+    'https://jtys.sz.gov.cn/jtzx/wycx/dtcx/dtxl/content/post_12601089.html',
+    'https://www.chinautc.com/upload/accessorychinautc/201712/20171228102124547909.pdf#page=5'],
+}
+
 function addTransferLayout(panel, arriving, departing) {
-  const layout = transferLayouts[stationName(departing.from)]
+  const station = stationName(departing.from)
+  const layout = station === '车公庙' && arriving.line === cheGongMiaoTransfer.fromLine &&
+    departing.line === cheGongMiaoTransfer.toLine ? cheGongMiaoTransfer : transferLayouts[station]
+  const outside = transferBetween(arriving, departing)
   const guide = element('section', '', 'transfer-layout')
-  guide.append(element('h2', '换乘空间'))
+  guide.append(element('h2', outside ? '出站换乘' : '换乘空间'))
+  const platformGroup = (leg) => layout?.platformGroups?.find(([, directions]) =>
+    directions[transferLine(leg.line)] === stationName(leg.direction))
+  const fromGroup = platformGroup(arriving)
+  const toGroup = platformGroup(departing)
   const platforms = element('dl', '', 'transfer-platforms')
-  for (const [label, leg] of [['下车站台', arriving], ['要去的站台', departing]]) {
-    const floor = layout?.floors?.[leg.line]
+  for (const [label, leg, group] of [['下车站台', arriving, fromGroup], ['要去的站台', departing, toGroup]]) {
+    const floor = group?.[0] || layout?.floors?.[transferLine(leg.line)]
     const direction = leg.direction ? ' · 往 ' + leg.direction : ''
     platforms.append(element('dt', label), element('dd', leg.line + direction + ' · ' + (floor || '楼层待核实')))
   }
   guide.append(platforms)
 
-  let advice = '站台对面关系待核实，请核对线路和方向。'
-  if (layout?.shared?.includes(arriving.line) && layout.shared.includes(departing.line)) {
-    advice = '两线有同台换乘。先看对面站台屏，核对本次方向；若方向不同，跟随站内标识。'
-  } else if (layout?.reverse === arriving.line || layout?.reverse === departing.line) {
-    const fromPlatform = layout.reverse === arriving.line
-    const leg = fromPlatform ? arriving : departing
-    const opposite = leg.opposite ? ' 往 ' + leg.opposite : ' 的另一方向'
-    advice = (fromPlatform ? '下车' : '目标') + '站台对面是 ' + leg.line + opposite + '。'
+  const pair = layout?.pairs?.find(([from, to]) =>
+    from === stationName(arriving.direction) && to === stationName(departing.direction))
+  const path = layout?.paths?.find(([from, to]) => from.includes(transferLine(arriving.line)) && to.includes(transferLine(departing.line)))
+  let advice = outside?.advice || pair?.[2] || path?.[2] || layout?.advice || '站台对面关系待核实，请核对线路和方向。'
+  if (!outside && transferLine(arriving.line) !== transferLine(departing.line) && fromGroup && toGroup) {
+    advice = fromGroup === toGroup ? '同台换乘，前往对面站台。' : layout.crossPlatform
   }
   guide.append(element('p', advice, 'transfer-advice'))
 
-  if (layout) {
+  if (layout?.levels?.length) {
     const levels = element('dl', '', 'transfer-levels')
     for (const [level, description] of layout.levels) {
       levels.append(element('dt', level), element('dd', description))
     }
+    guide.append(levels)
+  }
+  const links = outside ? [outsideTransferSource] : layout?.sources
+  if (links?.length) {
     const sources = element('div', '', 'station-links')
-    layout.sources.forEach((href, index) => {
-      const link = element('a', index ? '补充资料 ↗' : '布局来源 ↗')
+    links.forEach((href, index) => {
+      const link = element('a', index ? '补充资料 ↗' : outside ? '换乘安排来源 ↗' : '布局来源 ↗')
       link.href = href
       link.target = '_blank'
       link.rel = 'noopener noreferrer'
       sources.append(link)
     })
-    guide.append(levels, sources)
+    guide.append(sources)
   }
   panel.append(guide)
 }
 
-function addStationGuide(panel, name, leg, transferFrom = '') {
+function addStationGuide(panel, name, leg, arriving) {
   const station = stationName(name)
   const sources = stationData.stations[station] || {}
   const rows = Object.entries(sources)
@@ -725,9 +1170,11 @@ function addStationGuide(panel, name, leg, transferFrom = '') {
   }
   guide.append(element('h2', station + ' · 站内信息'))
   if (lines.length) guide.append(element('p', '本站线路 · ' + lines.join('、')))
-  if (transferFrom && leg) {
-    guide.append(element('p', '从 ' + transferFrom + ' 下车后，跟随 ' + leg.line +
-      (leg.direction ? '「往 ' + leg.direction + '」' : '') + '的站内换乘标识。', 'station-transfer'))
+  if (arriving && leg) {
+    if (!transferBetween(arriving, leg)) {
+      guide.append(element('p', '从 ' + arriving.line + ' 下车后，跟随 ' + leg.line +
+        (leg.direction ? '「往 ' + leg.direction + '」' : '') + '的换乘标识。', 'station-transfer'))
+    }
     for (const instruction of leg.walk.slice(0, 2)) {
       guide.append(element('p', '高德步行指引 · ' + instruction))
     }
@@ -1061,7 +1508,7 @@ function boarding(card, step) {
   if (index) addTransferLayout(panel, current.route.legs[index - 1], leg)
   panel.append(element('p', '在 ' + leg.to + ' 下车。'))
   panel.append(button('我已上车', beginRide, 'primary'))
-  addStationGuide(panel, leg.from, leg, current.route.legs[index - 1]?.line)
+  addStationGuide(panel, leg.from, leg, current.route.legs[index - 1])
   const details = element('details')
   details.append(element('summary', '核对站内标识'))
   details.append(element('p', '把站牌的线路和方向与上方提示对照。'))
